@@ -1,6 +1,9 @@
 module.exports = function (RED) {
     'use strict';
 
+    const auth = require('./multiflexi-auth');
+    const flowSync = require('./lib/flowSync');
+
     /**
      * Configuration node holding the MultiFlexi REST API connection.
      *
@@ -10,6 +13,12 @@ module.exports = function (RED) {
      * The default base URL is derived from the MULTIFLEXI_URL environment variable
      * (pointing at the API root, e.g. http://localhost/multiflexi/api) and exposed
      * to the editor via the /multiflexi/default-url admin endpoint.
+     *
+     * On a MultiFlexi-hosted Node-RED this config node is optional — run-template
+     * nodes use MULTIFLEXI_URL + MULTIFLEXI_API_TOKEN instead.
+     *
+     * After Deploy, Multiflexi subgraphs are synced to MultiFlexi (POST /flow/)
+     * so eventor can execute them without Node-RED at runtime.
      */
     function MultiFlexiConfigNode(config) {
         RED.nodes.createNode(this, config);
@@ -35,7 +44,16 @@ module.exports = function (RED) {
             const base = (process.env.MULTIFLEXI_URL || '').replace(/\/+$/, '');
             res.json({
                 baseUrl: base ? base + '/VitexSoftware/MultiFlexi/1.0.0' : '',
+                hasServiceToken: !!(process.env.MULTIFLEXI_API_TOKEN || '').trim(),
             });
         },
     );
+
+    // Editor session + RBAC-scoped catalog (uses token kept by multiflexi-auth).
+    if (typeof auth.registerAdminRoutes === 'function') {
+        auth.registerAdminRoutes(RED);
+    }
+
+    // Persist executable flow graphs to MultiFlexi on Deploy / manual sync.
+    flowSync.register(RED);
 };

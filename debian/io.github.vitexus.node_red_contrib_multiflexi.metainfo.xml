@@ -17,8 +17,10 @@
     <ul>
       <li>multiflexi-config — MultiFlexi REST API connection</li>
       <li>multiflexi-event — receives forwarded events over HTTP</li>
-      <li>multiflexi-runtemplate — schedules a RunTemplate via the REST API</li>
+      <li>multiflexi-runtemplate — schedules a RunTemplate (identity chosen in settings)</li>
+      <li>multiflexi-company — stamps a company onto the message (identity chosen in settings)</li>
       <li>multiflexi-artifact — splits a finished-job event into per-artifact messages</li>
+      <li>multiflexi-catalog — receives the config catalog for editor autosuggest</li>
     </ul>
     <p>
       Supports optional X-MultiFlexi-Token header validation with the secret

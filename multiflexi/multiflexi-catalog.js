@@ -1,123 +1,103 @@
 'use strict';
 
 const path = require('path');
-const { postJob } = require('./lib/postJob');
+const http = require('http');
+const https = require('https');
+const { URL } = require('url');
 const { createStore } = require('./lib/catalog');
+const { createIconService } = require('./lib/icons');
+const { getConnection } = require('./lib/connection');
 const { timingSafeTokenEqual } = require('./lib/tokenAuth');
 
 /**
  * MultiFlexi Catalog node.
  *
- * Receives the MultiFlexi configuration catalog (companies, enabled
- * run-templates, credentials) pushed by the multiflexi-eventor daemon
- * (NodeRedCatalog -> NodeRedBridge::forwardCatalog) as an HTTP POST:
+ * Receives the MultiFlexi configuration catalog pushed by multiflexi-eventor:
  *   { event: "catalog.update", companies: [...], runtemplates: [...], credentials: [...] }
  *
- * On receipt it writes each entity icon to <module>/icons/mf-<kind>-<id>.<ext>,
- * persists a lean catalog to <userDir>/multiflexi-catalog.json and emits it.
+ * Persists a lean catalog (and optional icons) to
+ * <userDir>/multiflexi-catalog.json for the editor autosuggest / dropdowns
+ * on the generic nodes (multiflexi-runtemplate, multiflexi-company, …).
  *
- * From the persisted catalog the module dynamically registers one palette node
- * per company / run-template / credential, each using that entity's MultiFlexi
- * icon. The editor side (multiflexi-catalog.html) registers the matching editor
- * definitions by fetching the GET /multiflexi-catalog/list admin endpoint.
+ * Does NOT register one palette node per entity — the palette stays short;
+ * identity is chosen in each node's settings after it is placed on the canvas.
  */
 module.exports = function (RED) {
+    const iconsDir = path.join(__dirname, 'icons');
     const store = createStore({
-        // node-red registers a module's icons from <node-file-dir>/icons, so
-        // per-entity icons must be written next to the node files. On a Debian
-        // install this directory is a symlink to a writable var location.
-        iconsDir: path.join(__dirname, 'icons'),
+        iconsDir: iconsDir,
         cacheFile: path.join(RED.settings.userDir || '.', 'multiflexi-catalog.json'),
         log: RED.log,
     });
-
-    // ---- dynamic per-entity runtime node constructors -------------------
-
-    function stampCtor(prop, entity) {
-        return function (config) {
-            RED.nodes.createNode(this, config);
-            const node = this;
-            node.on('input', function (msg, send, done) {
-                send = send || function () { node.send.apply(node, arguments); };
-                done = done || function () {};
-                msg[prop] = { id: entity.id, name: entity.name };
-                send(msg);
-                done();
-            });
-        };
-    }
-
-    function runTemplateCtor(entity) {
-        return function (config) {
-            RED.nodes.createNode(this, config);
-            const node = this;
-            node.server = RED.nodes.getNode(config.server);
-            node.scheduled = config.scheduled || 'now';
-            node.executor = config.executor || '';
-
-            node.on('input', function (msg, send, done) {
-                send = send || function () { node.send.apply(node, arguments); };
-                done = done || function (err) { if (err) { node.error(err, msg); } };
-
-                msg.runtemplate = { id: entity.id, name: entity.name };
-                msg.runtemplate_id = entity.id;
-
-                // Without a server configured this node just stamps the id and
-                // passes through (feed it into a multiflexi-runtemplate node).
-                if (!node.server || !node.server.baseUrl) {
-                    send(msg);
-                    done();
-                    return;
-                }
-
-                const body = { runtemplate_id: entity.id, scheduled: msg.scheduled || node.scheduled || 'now' };
-                if (node.executor) {
-                    body.executor = node.executor;
-                }
-                const env = Object.assign({}, (msg.payload && msg.payload.env) || {});
-                if (Object.keys(env).length > 0) {
-                    body.env = env;
-                }
-
-                node.status({ fill: 'blue', shape: 'dot', text: 'scheduling #' + entity.id });
-                postJob(node.server, body)
-                    .then(function (result) {
-                        msg.payload = result;
-                        node.status({ fill: 'green', shape: 'dot', text: 'job ' + (result.job_id || 'scheduled') });
-                        send(msg);
-                        done();
-                    })
-                    .catch(function (err) {
-                        node.status({ fill: 'red', shape: 'ring', text: 'failed' });
-                        done(err);
-                    });
-            });
-        };
-    }
+    const icons = createIconService({
+        iconsDir: iconsDir,
+        log: RED.log,
+    });
 
     /**
-     * Register runtime constructors for every catalogued entity. Safe to call
-     * repeatedly: types already registered are skipped.
+     * Warm the on-disk catalog cache from the MultiFlexi API so editor
+     * autosuggest works even before the first eventor push.
      */
-    function registerDynamic(catalog) {
-        store.KINDS.forEach(function (k) {
-            (catalog[k.key] || []).forEach(function (entity) {
-                const type = 'multiflexi-' + k.prefix + '-' + entity.id;
-                try {
-                    const ctor = k.prefix === 'runtemplate' ? runTemplateCtor(entity) : stampCtor(k.prop, entity);
-                    RED.nodes.registerType(type, ctor);
-                } catch (e) {
-                    // Already registered (re-push without restart) — ignore.
+    function bootstrapCacheFromApi() {
+        const conn = getConnection();
+        if (!conn || !conn.baseUrl || !conn.credentials || !conn.credentials.token) {
+            return;
+        }
+        const url = conn.baseUrl.replace(/\/+$/, '') + '/nodered/catalog.json';
+        try {
+            const { execFileSync } = require('child_process');
+            const out = execFileSync('curl', [
+                '-sS', '--max-time', '8',
+                '-H', 'Accept: application/json',
+                '-H', 'Authorization: Bearer ' + conn.credentials.token,
+                url,
+            ], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+            const catalog = JSON.parse(out);
+            store.persist(catalog);
+            RED.log.info('multiflexi-catalog: cached '
+                + ((catalog.companies || []).length) + ' co / '
+                + ((catalog.runtemplates || []).length) + ' rt / '
+                + ((catalog.credentials || []).length) + ' cred from API');
+            return;
+        } catch (e) {
+            RED.log.warn('multiflexi-catalog: sync cache bootstrap failed (' + (e.message || e) + ')');
+        }
+
+        let target;
+        try {
+            target = new URL(url);
+        } catch (err) {
+            return;
+        }
+        const mod = target.protocol === 'https:' ? https : http;
+        const req = mod.request({
+            method: 'GET',
+            hostname: target.hostname,
+            port: target.port || (target.protocol === 'https:' ? 443 : 80),
+            path: target.pathname + target.search,
+            headers: {
+                Accept: 'application/json',
+                Authorization: 'Bearer ' + conn.credentials.token,
+            },
+            timeout: 8000,
+        }, function (res) {
+            let data = '';
+            res.on('data', function (c) { data += c; });
+            res.on('end', function () {
+                if (res.statusCode < 200 || res.statusCode >= 300) {
+                    return;
                 }
+                try {
+                    store.persist(JSON.parse(data));
+                } catch (err) { /* ignore */ }
             });
         });
+        req.on('error', function () { /* eventor push will fill later */ });
+        req.on('timeout', function () { req.destroy(); });
+        req.end();
     }
 
-    // Register whatever we already know about at load time so deployed flows
-    // referencing these types remain valid across restarts.
-    registerDynamic(store.read());
-
-    // ---- the catalog receiver node --------------------------------------
+    bootstrapCacheFromApi();
 
     function MultiFlexiCatalogNode(config) {
         RED.nodes.createNode(this, config);
@@ -133,7 +113,6 @@ module.exports = function (RED) {
         if (rawPath[0] !== '/') { rawPath = '/' + rawPath; }
         node.path = rawPath;
         node.token = (node.credentials && node.credentials.token ? node.credentials.token : (config.token || '')).trim();
-        // Base URL of the MultiFlexi web image endpoints (appimage.php etc.).
         node.appUrl = (config.appUrl || '/multiflexi/').trim();
 
         if (!node.token) {
@@ -143,8 +122,6 @@ module.exports = function (RED) {
             return;
         }
 
-        // The daemon now sends identifiers only (no inlined icons), so the
-        // payload is small; a 4mb limit is plenty.
         const maxSize = RED.settings.multiflexiCatalogMaxLength || '4mb';
         const jsonParser = bodyParser.json({ limit: maxSize });
 
@@ -156,7 +133,7 @@ module.exports = function (RED) {
                 return;
             }
 
-            res.sendStatus(200); // respond immediately so the daemon does not block
+            res.sendStatus(200);
 
             const raw = req.body;
             if (!raw || typeof raw !== 'object') {
@@ -164,10 +141,7 @@ module.exports = function (RED) {
                 return;
             }
 
-            // Fetch+cache each entity icon from the MultiFlexi web endpoints.
             store.process(raw, node.appUrl).then(function (catalog) {
-                registerDynamic(catalog); // make new types usable without a full restart
-
                 const counts =
                     catalog.companies.length + ' co / ' +
                     catalog.runtemplates.length + ' rt / ' +
@@ -203,8 +177,52 @@ module.exports = function (RED) {
         },
     });
 
-    // Admin endpoint the editor uses to build the dynamic palette entries.
+    // Editor autosuggest / dropdowns read this cache (RBAC catalog preferred).
     RED.httpAdmin.get('/multiflexi-catalog/list', RED.auth.needsPermission('multiflexi.read'), function (req, res) {
         res.json(store.read());
+    });
+
+    /**
+     * Resolve (and cache) an icon for a MultiFlexi entity.
+     * GET /multiflexi/icon/:kind?id=&uuid=
+     * kind = company | runtemplate | credential | application
+     * Returns { iconFile: "mf-….png" } relative to the module icons/ dir.
+     */
+    RED.httpAdmin.get('/multiflexi/icon/:kind', RED.auth.needsPermission('multiflexi.read'), function (req, res) {
+        const kind = req.params.kind;
+        const id = req.query.id;
+        const uuid = req.query.uuid;
+        let work;
+
+        if (kind === 'company') {
+            work = icons.ensureCompanyIcon(id);
+        } else if (kind === 'application') {
+            work = icons.ensureAppIcon(uuid || id);
+        } else if (kind === 'credential') {
+            work = icons.ensureCredentialIcon(id);
+        } else if (kind === 'runtemplate') {
+            const catalog = store.read();
+            const list = (catalog && catalog.runtemplates) || [];
+            let rt = list.find(function (r) { return String(r.id) === String(id); });
+            if (!rt) {
+                rt = {
+                    id: parseInt(id, 10),
+                    company_id: req.query.company_id ? parseInt(req.query.company_id, 10) : undefined,
+                    app_uuid: uuid || req.query.app_uuid || undefined,
+                };
+            }
+            work = icons.ensureRunTemplateIcon(rt);
+        } else {
+            return res.status(400).json({ error: 'Unknown kind' });
+        }
+
+        work.then(function (filename) {
+            if (!filename) {
+                return res.status(404).json({ error: 'Icon not available' });
+            }
+            res.json({ iconFile: filename });
+        }).catch(function (err) {
+            res.status(502).json({ error: err.message });
+        });
     });
 };

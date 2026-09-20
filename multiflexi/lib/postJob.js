@@ -34,13 +34,17 @@ function buildAuthHeader(credentials) {
  * Shared by the static multiflexi-runtemplate node and the dynamically
  * registered per-template nodes built from the MultiFlexi catalog.
  *
- * @param {object} server a multiflexi-config node ({ baseUrl, credentials })
- * @param {object} body   { runtemplate_id, scheduled, executor?, env? }
+ * @param {object} server a connection ({ baseUrl, credentials })
+ * @param {object} body   { runtemplate_id, scheduled, executor?, env?, launched_by?, schedule_type? }
  * @returns {Promise<object|string>} parsed API response (object) or raw body
  */
 function postJob(server, body) {
     return new Promise((resolve, reject) => {
-        const target = new URL(server.baseUrl + '/job/');
+        if (!server || !server.baseUrl) {
+            reject(new Error('No MultiFlexi connection configured (set MULTIFLEXI_URL + MULTIFLEXI_API_TOKEN, or a multiflexi-config node)'));
+            return;
+        }
+        const target = new URL(server.baseUrl.replace(/\/+$/, '') + '/job/');
         const payload = JSON.stringify(body);
         const transport = target.protocol === 'https:' ? https : http;
 

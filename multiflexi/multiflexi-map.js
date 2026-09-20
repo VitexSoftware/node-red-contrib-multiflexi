@@ -4,20 +4,14 @@ var http = require('http');
 var https = require('https');
 var { URL } = require('url');
 var { buildAuthHeader } = require('./lib/postJob');
+var { resolveServer } = require('./lib/connection');
 
 /**
  * MultiFlexi Map node.
  *
- * Server-backed binding editor for A→B job chaining (Phase 4).
- *
- * Stores an event_rule row on the MultiFlexi server that describes how the
- * output produced by RunTemplate A is mapped to the environment input of
- * RunTemplate B.  The actual chaining is performed server-side by
- * eventrules.php — this node is passive at runtime (pass-through).
- *
- * Optional "local transform" mode: when localMode is true the node resolves
- * the env_mapping against msg.payload and sets msg.payload.env so that a
- * downstream multiflexi-runtemplate node receives the derived overrides.
+ * Design-time binding editor: env_mapping is stored in node config and synced
+ * to MultiFlexi on Deploy (flow_node.config). Eventor applies the mapping at
+ * runtime. Optional localMode still transforms msg for ad-hoc NR debugging.
  */
 
 // ---------------------------------------------------------------------------
@@ -152,7 +146,7 @@ module.exports = function (RED) {
                 node.status({
                     fill: 'grey',
                     shape: 'ring',
-                    text: 'server-side rule #' + (node.ruleId || '?'),
+                    text: 'flow map (eventor)',
                 });
             }
 
@@ -167,21 +161,29 @@ module.exports = function (RED) {
     // Admin HTTP endpoints used by the editor UI.
     // -----------------------------------------------------------------------
 
+    function resolveMapServer(reqOrBody) {
+        var serverId = (reqOrBody && (reqOrBody.server || (reqOrBody.query && reqOrBody.query.server))) || null;
+        if (reqOrBody && reqOrBody.query && reqOrBody.query.server) {
+            serverId = reqOrBody.query.server;
+        }
+        var serverNode = serverId ? RED.nodes.getNode(serverId) : null;
+        return resolveServer(serverNode);
+    }
+
     /**
      * GET /multiflexi/map/runtemplates
      * Proxy to MultiFlexi API and return a flat list of run-templates.
-     * The editor passes ?server=<configNodeId> as a query parameter.
+     * Optional ?server=<configNodeId>; otherwise uses the host singleton.
      */
     RED.httpAdmin.get(
         '/multiflexi/map/runtemplates',
         RED.auth.needsPermission('multiflexi.read'),
         function (req, res) {
-            var serverId = req.query.server;
-            var serverNode = serverId ? RED.nodes.getNode(serverId) : null;
-            if (!serverNode || !serverNode.baseUrl) {
-                return res.status(400).json({ error: 'No server configured' });
+            var server = resolveMapServer(req);
+            if (!server || !server.baseUrl) {
+                return res.status(400).json({ error: 'No MultiFlexi connection configured' });
             }
-            apiRequest(serverNode, 'GET', '/runtemplate/', null)
+            apiRequest(server, 'GET', '/runtemplate/', null)
                 .then(function (data) { res.json(data); })
                 .catch(function (err) { res.status(502).json({ error: err.message }); });
         }
@@ -195,12 +197,11 @@ module.exports = function (RED) {
         '/multiflexi/map/app/:appId/produces',
         RED.auth.needsPermission('multiflexi.read'),
         function (req, res) {
-            var serverId = req.query.server;
-            var serverNode = serverId ? RED.nodes.getNode(serverId) : null;
-            if (!serverNode || !serverNode.baseUrl) {
-                return res.status(400).json({ error: 'No server configured' });
+            var server = resolveMapServer(req);
+            if (!server || !server.baseUrl) {
+                return res.status(400).json({ error: 'No MultiFlexi connection configured' });
             }
-            apiRequest(serverNode, 'GET', '/app/' + encodeURIComponent(req.params.appId) + '.json', null)
+            apiRequest(server, 'GET', '/app/' + encodeURIComponent(req.params.appId) + '.json', null)
                 .then(function (data) {
                     res.json(data && data.produces ? data.produces : {});
                 })
@@ -216,12 +217,11 @@ module.exports = function (RED) {
         '/multiflexi/map/app/:appId/consumes',
         RED.auth.needsPermission('multiflexi.read'),
         function (req, res) {
-            var serverId = req.query.server;
-            var serverNode = serverId ? RED.nodes.getNode(serverId) : null;
-            if (!serverNode || !serverNode.baseUrl) {
-                return res.status(400).json({ error: 'No server configured' });
+            var server = resolveMapServer(req);
+            if (!server || !server.baseUrl) {
+                return res.status(400).json({ error: 'No MultiFlexi connection configured' });
             }
-            apiRequest(serverNode, 'GET', '/app/' + encodeURIComponent(req.params.appId) + '.json', null)
+            apiRequest(server, 'GET', '/app/' + encodeURIComponent(req.params.appId) + '.json', null)
                 .then(function (data) {
                     res.json({
                         consumes: (data && data.consumes) ? data.consumes : {},
@@ -235,7 +235,7 @@ module.exports = function (RED) {
     /**
      * POST /multiflexi/map/rule
      * Create a new event_rule on the MultiFlexi server.
-     * Body must include: server, runtemplate_source_id, runtemplate_id, env_mapping
+     * Body may include: server, runtemplate_source_id, runtemplate_id, env_mapping
      *
      * Field names must match the event_rule table columns exactly —
      * EventruleApi::setEventRuleById() writes whatever keys are in the
@@ -247,17 +247,17 @@ module.exports = function (RED) {
         RED.auth.needsPermission('multiflexi.write'),
         function (req, res) {
             var body = req.body || {};
-            var serverId = body.server;
-            var serverNode = serverId ? RED.nodes.getNode(serverId) : null;
-            if (!serverNode || !serverNode.baseUrl) {
-                return res.status(400).json({ error: 'No server configured' });
+            var serverNode = body.server ? RED.nodes.getNode(body.server) : null;
+            var server = resolveServer(serverNode);
+            if (!server || !server.baseUrl) {
+                return res.status(400).json({ error: 'No MultiFlexi connection configured' });
             }
             var ruleBody = {
                 runtemplate_source_id: body.runtemplate_source_id,
                 runtemplate_id: body.runtemplate_id,
                 env_mapping: typeof body.env_mapping === 'string' ? body.env_mapping : JSON.stringify(body.env_mapping || {}),
             };
-            apiRequest(serverNode, 'POST', '/eventrule/', ruleBody)
+            apiRequest(server, 'POST', '/eventrule/', ruleBody)
                 .then(function (data) { res.json(data); })
                 .catch(function (err) { res.status(502).json({ error: err.message }); });
         }
@@ -272,17 +272,17 @@ module.exports = function (RED) {
         RED.auth.needsPermission('multiflexi.write'),
         function (req, res) {
             var body = req.body || {};
-            var serverId = body.server;
-            var serverNode = serverId ? RED.nodes.getNode(serverId) : null;
-            if (!serverNode || !serverNode.baseUrl) {
-                return res.status(400).json({ error: 'No server configured' });
+            var serverNode = body.server ? RED.nodes.getNode(body.server) : null;
+            var server = resolveServer(serverNode);
+            if (!server || !server.baseUrl) {
+                return res.status(400).json({ error: 'No MultiFlexi connection configured' });
             }
             var ruleBody = {
                 runtemplate_source_id: body.runtemplate_source_id,
                 runtemplate_id: body.runtemplate_id,
                 env_mapping: typeof body.env_mapping === 'string' ? body.env_mapping : JSON.stringify(body.env_mapping || {}),
             };
-            apiRequest(serverNode, 'PUT', '/eventrule/' + encodeURIComponent(req.params.id) + '.json', ruleBody)
+            apiRequest(server, 'PUT', '/eventrule/' + encodeURIComponent(req.params.id) + '.json', ruleBody)
                 .then(function (data) { res.json(data); })
                 .catch(function (err) { res.status(502).json({ error: err.message }); });
         }

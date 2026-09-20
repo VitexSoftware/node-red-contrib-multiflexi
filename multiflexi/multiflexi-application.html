@@ -1,0 +1,170 @@
+<script type="text/javascript">
+    RED.nodes.registerType('multiflexi-application', {
+        category: 'MultiFlexi',
+        color: '#16a085',
+        defaults: {
+            name: { value: '' },
+            appId: { value: '' },
+            appUuid: { value: '', required: true },
+            appName: { value: '' },
+            iconFile: { value: '' },
+        },
+        inputs: 1,
+        outputs: 1,
+        icon: function () {
+            return this.iconFile || 'multiflexi.svg';
+        },
+        label: function () {
+            return this.name || this.appName || ('App ' + (this.appUuid || this.appId || '?'));
+        },
+        oneditprepare: function () {
+            const node = this;
+            const MODULE = 'node-red-contrib-multiflexi';
+            const $app = $('#node-input-appUuid');
+            let apps = [];
+
+            function registerIcon(filename) {
+                if (!filename) { return; }
+                const sets = RED.nodes.getIconSets();
+                if (!sets[MODULE]) { sets[MODULE] = []; }
+                if (sets[MODULE].indexOf(filename) === -1) { sets[MODULE].push(filename); }
+            }
+            registerIcon(node.iconFile);
+
+            function fetchIcon(uuid) {
+                if (!uuid) { return; }
+                $.getJSON('multiflexi/icon/application?uuid=' + encodeURIComponent(uuid))
+                    .done(function (r) {
+                        if (r && r.iconFile) {
+                            $('#node-input-iconFile').val(r.iconFile);
+                            registerIcon(r.iconFile);
+                        }
+                    });
+            }
+
+            function appLabel(a) {
+                return (a.name || a.uuid || '?') + (a.id ? ' (#' + a.id + ')' : '');
+            }
+
+            function uniqueAppsFromCatalog(catalog) {
+                const map = {};
+                ((catalog && catalog.runtemplates) || []).forEach(function (rt) {
+                    if (!rt.app_uuid) { return; }
+                    if (!map[rt.app_uuid]) {
+                        map[rt.app_uuid] = {
+                            id: rt.app_id || null,
+                            uuid: rt.app_uuid,
+                            name: rt.app_name || ('app ' + rt.app_id),
+                        };
+                    }
+                });
+                return Object.keys(map).map(function (k) { return map[k]; });
+            }
+
+            function formatField(uuid) {
+                if (!uuid) { return; }
+                const found = apps.find(function (a) { return a.uuid === uuid; });
+                $app.val(found ? appLabel(found) : uuid);
+                fetchIcon(uuid);
+            }
+
+            function bindAutocomplete() {
+                if (!$app.autocomplete) { return; }
+                $app.autocomplete({
+                    minLength: 0,
+                    delay: 0,
+                    source: function (request, response) {
+                        const term = String(request.term || '').toLowerCase().trim();
+                        response(apps.filter(function (a) {
+                            if (!term) { return true; }
+                            return String(a.uuid).toLowerCase().indexOf(term) !== -1
+                                || String(a.name || '').toLowerCase().indexOf(term) !== -1
+                                || String(a.id || '').indexOf(term) === 0;
+                        }).slice(0, 40).map(function (a) {
+                            return {
+                                label: appLabel(a),
+                                value: a.uuid,
+                                id: a.id,
+                                uuid: a.uuid,
+                                name: a.name || '',
+                            };
+                        }));
+                    },
+                    focus: function (event) { event.preventDefault(); return false; },
+                    select: function (event, ui) {
+                        $app.val(ui.item.label);
+                        $('#node-input-appId').val(ui.item.id || '');
+                        $('#node-input-appName').val(ui.item.name || '');
+                        if (!$('#node-input-name').val() && ui.item.name) {
+                            $('#node-input-name').val(ui.item.name);
+                        }
+                        fetchIcon(ui.item.uuid);
+                        return false;
+                    },
+                }).focus(function () {
+                    $(this).autocomplete('search', $(this).val());
+                });
+            }
+
+            $.getJSON('multiflexi/catalog')
+                .done(function (catalog) {
+                    apps = uniqueAppsFromCatalog(catalog);
+                    bindAutocomplete();
+                    formatField(node.appUuid);
+                })
+                .fail(function () {
+                    $.getJSON('multiflexi-catalog/list')
+                        .done(function (catalog) {
+                            apps = uniqueAppsFromCatalog(catalog);
+                            bindAutocomplete();
+                            formatField(node.appUuid);
+                        })
+                        .fail(function () {
+                            apps = [];
+                            bindAutocomplete();
+                            formatField(node.appUuid);
+                        });
+                });
+        },
+        oneditsave: function () {
+            let raw = String($('#node-input-appUuid').val() || '').trim();
+            // Accept bare uuid or "Name (#id)" after selecting from list —
+            // the hidden appId/appName fields hold the resolved values; if the
+            // user typed a uuid, keep it.
+            const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+            const m = raw.match(uuidRe);
+            if (m) {
+                this.appUuid = m[0];
+            } else if ($('#node-input-appId').val()) {
+                // label-only edit — keep previous uuid from defaults via hidden
+                this.appUuid = this.appUuid || raw;
+            } else {
+                this.appUuid = raw;
+            }
+            this.appId = $('#node-input-appId').val() || this.appId || '';
+            this.appName = $('#node-input-appName').val() || '';
+            this.iconFile = $('#node-input-iconFile').val() || '';
+        },
+    });
+</script>
+
+<script type="text/html" data-template-name="multiflexi-application">
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Application" />
+    </div>
+    <div class="form-row">
+        <label for="node-input-appUuid"><i class="fa fa-puzzle-piece"></i> Application</label>
+        <input type="text" id="node-input-appUuid" placeholder="Type name or uuid…" />
+        <input type="hidden" id="node-input-appId" />
+        <input type="hidden" id="node-input-appName" />
+        <input type="hidden" id="node-input-iconFile" />
+        <div class="form-tips" style="margin-left:100px">Autosuggest from apps referenced by your
+        RunTemplates. The node icon becomes the application image.</div>
+    </div>
+</script>
+
+<script type="text/html" data-help-name="multiflexi-application">
+    <p>Stamps a MultiFlexi application onto the message. The node icon is the
+    application image from the MultiFlexi image catalog.</p>
+</script>

@@ -4,20 +4,203 @@
         color: '#27ae60',
         defaults: {
             name: { value: '' },
-            server: { value: '', type: 'multiflexi-config', required: true },
+            server: { value: '', type: 'multiflexi-config', required: false },
             runtemplateId: { value: '', required: true },
             executor: { value: '' },
             scheduled: { value: 'now' },
             env: { value: '[]' },
+            recordLauncher: { value: false },
+            launcherUserId: { value: '' },
+            iconFile: { value: '' },
+            designOnly: { value: true },
         },
         inputs: 1,
         outputs: 1,
-        icon: 'multiflexi.svg',
+        icon: function () {
+            return this.iconFile || 'multiflexi.svg';
+        },
         label: function () {
             return this.name || ('RunTemplate #' + (this.runtemplateId || '?'));
         },
         oneditprepare: function () {
             const node = this;
+            const MODULE = 'node-red-contrib-multiflexi';
+
+            function registerIcon(filename) {
+                if (!filename) { return; }
+                const sets = RED.nodes.getIconSets();
+                if (!sets[MODULE]) { sets[MODULE] = []; }
+                if (sets[MODULE].indexOf(filename) === -1) {
+                    sets[MODULE].push(filename);
+                }
+            }
+            registerIcon(node.iconFile);
+
+            function fetchRtIcon(rt) {
+                if (!rt || !rt.id) { return; }
+                const qs = {
+                    id: rt.id,
+                    company_id: rt.company_id || '',
+                    app_uuid: rt.app_uuid || '',
+                };
+                $.getJSON('multiflexi/icon/runtemplate?' + $.param(qs))
+                    .done(function (r) {
+                        if (r && r.iconFile) {
+                            $('#node-input-iconFile').val(r.iconFile);
+                            registerIcon(r.iconFile);
+                        }
+                    });
+            }
+
+            $('#node-input-recordLauncher').prop('checked', !!node.recordLauncher);
+            $('#node-input-designOnly').prop('checked', node.designOnly !== false);
+            $.getJSON('multiflexi/session', function (sess) {
+                if (sess && sess.userId) {
+                    node.launcherUserId = sess.userId;
+                    $('#node-input-launcherUserId').val(String(sess.userId));
+                }
+            });
+
+            // ---- RunTemplate autosuggest (name or id) --------------------
+            const $rt = $('#node-input-runtemplateId');
+            let runtemplates = [];
+
+            function rtLabel(rt) {
+                return String(rt.id) + ' — ' + (rt.name || '(unnamed)');
+            }
+
+            function formatRtField(id) {
+                if (!id) {
+                    return;
+                }
+                const found = runtemplates.find(function (rt) {
+                    return String(rt.id) === String(id);
+                });
+                $rt.val(found ? rtLabel(found) : String(id));
+                if (found) {
+                    fetchRtIcon(found);
+                }
+            }
+
+            function bindRtAutocomplete() {
+                if (!$rt.autocomplete) {
+                    return;
+                }
+                $rt.autocomplete({
+                    minLength: 0,
+                    delay: 0,
+                    source: function (request, response) {
+                        const term = String(request.term || '').toLowerCase().trim();
+                        const matches = runtemplates.filter(function (rt) {
+                            if (!term) {
+                                return true;
+                            }
+                            const id = String(rt.id);
+                            const name = String(rt.name || '').toLowerCase();
+                            return id.indexOf(term) === 0
+                                || name.indexOf(term) !== -1
+                                || (id + ' — ' + name).indexOf(term) !== -1;
+                        }).slice(0, 40).map(function (rt) {
+                            return {
+                                label: rtLabel(rt),
+                                value: String(rt.id),
+                                id: rt.id,
+                                name: rt.name || '',
+                                company_id: rt.company_id,
+                                app_uuid: rt.app_uuid,
+                            };
+                        });
+                        response(matches);
+                    },
+                    focus: function (event, ui) {
+                        event.preventDefault();
+                        return false;
+                    },
+                    select: function (event, ui) {
+                        $rt.val(ui.item.label);
+                        if (!$('#node-input-name').val() && ui.item.name) {
+                            $('#node-input-name').val(ui.item.name);
+                        }
+                        fetchRtIcon(ui.item);
+                        return false;
+                    },
+                }).focus(function () {
+                    $(this).autocomplete('search', $(this).val());
+                });
+            }
+
+            function loadRuntemplates(done) {
+                // Prefer RBAC-scoped editor catalog; fall back to eventor cache.
+                $.getJSON('multiflexi/catalog')
+                    .done(function (catalog) {
+                        runtemplates = (catalog && catalog.runtemplates) || [];
+                        done(catalog);
+                    })
+                    .fail(function () {
+                        $.getJSON('multiflexi-catalog/list')
+                            .done(function (catalog) {
+                                runtemplates = (catalog && catalog.runtemplates) || [];
+                                done(catalog);
+                            })
+                            .fail(function () {
+                                runtemplates = [];
+                                done(null);
+                            });
+                    });
+            }
+
+            // ---- Executor select -----------------------------------------
+            const $exec = $('#node-input-executor');
+            const FALLBACK_EXECUTORS = [
+                { id: 'Native', name: 'Native', description: 'Native process executor' },
+            ];
+
+            function fillExecutors(list) {
+                const current = node.executor || '';
+                $exec.empty();
+                $exec.append($('<option/>').attr('value', '').text('(RunTemplate default)'));
+                (list || FALLBACK_EXECUTORS).forEach(function (ex) {
+                    const id = ex.id || ex.name;
+                    const label = (ex.name && ex.name !== id)
+                        ? (ex.name + ' — ' + (ex.description || id))
+                        : (ex.description || id);
+                    $exec.append($('<option/>').attr('value', id).text(label));
+                });
+                if (current) {
+                    let exists = false;
+                    $exec.find('option').each(function () {
+                        if ($(this).val() === current) {
+                            exists = true;
+                        }
+                    });
+                    if (!exists) {
+                        $exec.append($('<option/>').attr('value', current).text(current + ' (saved)'));
+                    }
+                }
+                $exec.val(current);
+            }
+
+            function loadExecutors(catalog) {
+                if (catalog && Array.isArray(catalog.executors) && catalog.executors.length) {
+                    fillExecutors(catalog.executors);
+                    return;
+                }
+                $.getJSON('multiflexi/executors')
+                    .done(function (data) {
+                        fillExecutors((data && data.executors) || FALLBACK_EXECUTORS);
+                    })
+                    .fail(function () {
+                        fillExecutors(FALLBACK_EXECUTORS);
+                    });
+            }
+
+            loadRuntemplates(function (catalog) {
+                bindRtAutocomplete();
+                formatRtField(node.runtemplateId);
+                loadExecutors(catalog);
+            });
+
+            // ---- Env overrides list --------------------------------------
             $('#node-input-env-container').css('min-height', '120px').editableList({
                 addItem: function (container, i, data) {
                     const row = $('<div/>').appendTo(container);
@@ -43,6 +226,23 @@
             });
         },
         oneditsave: function () {
+            this.recordLauncher = $('#node-input-recordLauncher').is(':checked');
+            this.designOnly = $('#node-input-designOnly').is(':checked');
+            this.launcherUserId = $('#node-input-launcherUserId').val() || this.launcherUserId || '';
+
+            // Accept "67 — Name", bare "67", or a typed name resolved later as id.
+            let raw = String($('#node-input-runtemplateId').val() || '').trim();
+            const idMatch = raw.match(/^(\d+)/);
+            if (idMatch) {
+                this.runtemplateId = idMatch[1];
+                $('#node-input-runtemplateId').val(idMatch[1]);
+            } else {
+                this.runtemplateId = raw;
+            }
+
+            this.executor = $('#node-input-executor').val() || '';
+            this.iconFile = $('#node-input-iconFile').val() || '';
+
             const env = [];
             $('#node-input-env-container').editableList('items').each(function () {
                 const key = $(this).find('.mf-env-key').val();
@@ -64,14 +264,32 @@
     <div class="form-row">
         <label for="node-input-server"><i class="fa fa-server"></i> Server</label>
         <input type="text" id="node-input-server" />
+        <div class="form-tips" style="margin-left:100px">Optional. Leave empty to use the host MultiFlexi
+        (<code>MULTIFLEXI_URL</code> + service token). Only needed for standalone Node-RED talking to a remote instance.</div>
     </div>
     <div class="form-row">
-        <label for="node-input-runtemplateId"><i class="fa fa-hashtag"></i> RunTemplate ID</label>
-        <input type="text" id="node-input-runtemplateId" placeholder="e.g. 15 (or msg.runtemplate_id)" />
+        <label for="node-input-runtemplateId"><i class="fa fa-hashtag"></i> RunTemplate</label>
+        <input type="text" id="node-input-runtemplateId" placeholder="Type id or name…" />
+        <div class="form-tips" style="margin-left:100px">Autosuggest from your MultiFlexi catalog — match by
+        numeric id or name. You can still override at runtime with
+        <code>msg.runtemplate_id</code>.</div>
+    </div>
+    <div class="form-row">
+        <label for="node-input-designOnly"><i class="fa fa-pencil"></i> Design</label>
+        <input type="checkbox" id="node-input-designOnly" style="width:auto;display:inline-block" checked />
+        <span style="margin-left:8px">Design only (MultiFlexi eventor runs the job after Deploy sync)</span>
+    </div>
+    <div class="form-row">
+        <label for="node-input-recordLauncher"><i class="fa fa-user"></i> Ad-hoc</label>
+        <input type="checkbox" id="node-input-recordLauncher" style="width:auto;display:inline-block" />
+        <span style="margin-left:8px">Record me as launcher (requires Design unchecked)</span>
+        <input type="hidden" id="node-input-launcherUserId" />
     </div>
     <div class="form-row">
         <label for="node-input-executor"><i class="fa fa-cog"></i> Executor</label>
-        <input type="text" id="node-input-executor" placeholder="(RunTemplate default) Native / Docker …" />
+        <select id="node-input-executor">
+            <option value="">(RunTemplate default)</option>
+        </select>
     </div>
     <div class="form-row">
         <label for="node-input-scheduled"><i class="fa fa-clock-o"></i> Scheduled</label>
@@ -82,23 +300,23 @@
         <ol id="node-input-env-container"></ol>
     </div>
     <input type="hidden" id="node-input-env" />
+    <input type="hidden" id="node-input-iconFile" />
 </script>
 
 <script type="text/html" data-help-name="multiflexi-runtemplate">
-    <p>Schedules a job for a MultiFlexi RunTemplate via the REST API
-    (<code>POST /job/</code>). This is the <i>target</i> of a flow arrow.</p>
-    <h3>Input</h3>
+    <p>Identifies a MultiFlexi RunTemplate in a flow diagram. By default
+    (<b>Design only</b>) this node does not call <code>POST /job/</code> —
+    Deploy syncs the graph to MultiFlexi and <b>eventor</b> schedules jobs.</p>
+    <p>Uncheck <b>Design only</b> for ad-hoc Inject → schedule from Node-RED.</p>
+    <h3>Inputs</h3>
     <dl class="message-properties">
         <dt class="optional">runtemplate_id <span class="property-type">number</span></dt>
-        <dd>Overrides the configured RunTemplate ID.</dd>
+        <dd>Overrides the configured RunTemplate ID (adhoc mode only).</dd>
         <dt class="optional">payload.env <span class="property-type">object</span></dt>
-        <dd>Environment overrides merged over the static ones (these win).</dd>
-        <dt class="optional">scheduled <span class="property-type">string</span></dt>
-        <dd><code>now</code> or a <code>Y-m-d H:i:s</code> timestamp.</dd>
+        <dd>Environment overrides merged over the static ones (adhoc mode).</dd>
     </dl>
-    <h3>Output</h3>
-    <dl class="message-properties">
-        <dt>payload <span class="property-type">object</span></dt>
-        <dd>API response: <code>{ job_id, runtemplate_id, scheduled, executor, schedule_type }</code>.</dd>
-    </dl>
+    <h3>Editor</h3>
+    <p>The <b>RunTemplate</b> field autosuggests from the RBAC-scoped MultiFlexi
+    catalog. After Deploy, Multiflexi tabs are stored as <code>flow</code> /
+    <code>flow_version</code> rows and executed by eventor.</p>
 </script>

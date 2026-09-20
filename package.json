@@ -1,7 +1,7 @@
 {
   "name": "node-red-contrib-multiflexi",
-  "version": "0.4.0",
-  "description": "Node-RED nodes for visually orchestrating MultiFlexi: receive webhook/job events and schedule RunTemplates",
+  "version": "0.6.0",
+  "description": "Node-RED visual editor for MultiFlexi flows: design graphs that MultiFlexi eventor executes (webhook→jobs, map, branch)",
   "keywords": [
     "node-red",
     "multiflexi",
@@ -27,6 +27,9 @@
       "multiflexi-config": "multiflexi/multiflexi-config.js",
       "multiflexi-event": "multiflexi/multiflexi-event.js",
       "multiflexi-runtemplate": "multiflexi/multiflexi-runtemplate.js",
+      "multiflexi-company": "multiflexi/multiflexi-company.js",
+      "multiflexi-application": "multiflexi/multiflexi-application.js",
+      "multiflexi-credential": "multiflexi/multiflexi-credential.js",
       "multiflexi-artifact": "multiflexi/multiflexi-artifact.js",
       "multiflexi-catalog": "multiflexi/multiflexi-catalog.js",
       "multiflexi-map": "multiflexi/multiflexi-map.js"

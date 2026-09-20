@@ -11,6 +11,7 @@ Vcs-Browser: https://github.com/Vitexus/node-red-contrib-multiflexi
 Package: node-red-contrib-multiflexi
 Architecture: all
 Depends: ${misc:Depends}, node-red (>= 4.0)
+Recommends: imagemagick
 Description: Node-RED nodes for visual MultiFlexi process orchestration
  Manage relationships between MultiFlexi processes visually in Node-RED.
  The multiflexi-eventor daemon forwards webhook changes and finished jobs
@@ -21,8 +22,16 @@ Description: Node-RED nodes for visual MultiFlexi process orchestration
   multiflexi-config      — MultiFlexi REST API connection (base URL + auth)
   multiflexi-event       — receives forwarded events over HTTP (the source)
   multiflexi-runtemplate — schedules a RunTemplate via POST /job/ (the target)
+  multiflexi-company     — stamps a company (icon = company logo)
+  multiflexi-application — stamps an application (icon = app image)
+  multiflexi-credential  — stamps a credential (icon = type/prototype logo)
   multiflexi-artifact    — splits a job.completed event into per-artifact
                            messages for building processing chains
+  multiflexi-catalog     — caches catalog for editor autosuggest
+  multiflexi-map         — server-backed A→B field mapping
+ .
+ Identity icons are fetched from MultiFlexi web image endpoints. RunTemplate
+ icons are a diagonal company+application composite (needs imagemagick).
  .
  Mandatory X-MultiFlexi-Token header validation on inbound webhook routes.
  Secret stored encrypted in Node-RED credentials. Outbound API calls prefer

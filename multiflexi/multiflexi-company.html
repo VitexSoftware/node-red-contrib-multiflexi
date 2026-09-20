@@ -1,0 +1,148 @@
+<script type="text/javascript">
+    RED.nodes.registerType('multiflexi-company', {
+        category: 'MultiFlexi',
+        color: '#2980b9',
+        defaults: {
+            name: { value: '' },
+            companyId: { value: '', required: true },
+            companyName: { value: '' },
+            iconFile: { value: '' },
+        },
+        inputs: 1,
+        outputs: 1,
+        icon: function () {
+            return this.iconFile || 'multiflexi.svg';
+        },
+        label: function () {
+            return this.name || this.companyName || ('Company #' + (this.companyId || '?'));
+        },
+        oneditprepare: function () {
+            const node = this;
+            const MODULE = 'node-red-contrib-multiflexi';
+            const $co = $('#node-input-companyId');
+            let companies = [];
+
+            function registerIcon(filename) {
+                if (!filename) { return; }
+                const sets = RED.nodes.getIconSets();
+                if (!sets[MODULE]) { sets[MODULE] = []; }
+                if (sets[MODULE].indexOf(filename) === -1) { sets[MODULE].push(filename); }
+            }
+            registerIcon(node.iconFile);
+
+            function fetchIcon(id) {
+                if (!id) { return; }
+                $.getJSON('multiflexi/icon/company?id=' + encodeURIComponent(id))
+                    .done(function (r) {
+                        if (r && r.iconFile) {
+                            $('#node-input-iconFile').val(r.iconFile);
+                            registerIcon(r.iconFile);
+                        }
+                    });
+            }
+
+            function coLabel(c) {
+                return String(c.id) + ' — ' + (c.name || '(unnamed)');
+            }
+
+            function formatField(id) {
+                if (!id) { return; }
+                const found = companies.find(function (c) { return String(c.id) === String(id); });
+                $co.val(found ? coLabel(found) : String(id));
+                fetchIcon(id);
+            }
+
+            function bindAutocomplete() {
+                if (!$co.autocomplete) { return; }
+                $co.autocomplete({
+                    minLength: 0,
+                    delay: 0,
+                    source: function (request, response) {
+                        const term = String(request.term || '').toLowerCase().trim();
+                        response(companies.filter(function (c) {
+                            if (!term) { return true; }
+                            const id = String(c.id);
+                            const name = String(c.name || '').toLowerCase();
+                            return id.indexOf(term) === 0 || name.indexOf(term) !== -1;
+                        }).slice(0, 40).map(function (c) {
+                            return { label: coLabel(c), value: String(c.id), id: c.id, name: c.name || '' };
+                        }));
+                    },
+                    focus: function (event) { event.preventDefault(); return false; },
+                    select: function (event, ui) {
+                        $co.val(ui.item.label);
+                        $('#node-input-companyName').val(ui.item.name || '');
+                        if (!$('#node-input-name').val() && ui.item.name) {
+                            $('#node-input-name').val(ui.item.name);
+                        }
+                        fetchIcon(ui.item.id);
+                        return false;
+                    },
+                }).focus(function () {
+                    $(this).autocomplete('search', $(this).val());
+                });
+            }
+
+            $.getJSON('multiflexi/catalog')
+                .done(function (catalog) {
+                    companies = (catalog && catalog.companies) || [];
+                    bindAutocomplete();
+                    formatField(node.companyId);
+                })
+                .fail(function () {
+                    $.getJSON('multiflexi-catalog/list')
+                        .done(function (catalog) {
+                            companies = (catalog && catalog.companies) || [];
+                            bindAutocomplete();
+                            formatField(node.companyId);
+                        })
+                        .fail(function () {
+                            companies = [];
+                            bindAutocomplete();
+                            formatField(node.companyId);
+                        });
+                });
+        },
+        oneditsave: function () {
+            let raw = String($('#node-input-companyId').val() || '').trim();
+            const idMatch = raw.match(/^(\d+)/);
+            if (idMatch) {
+                this.companyId = idMatch[1];
+                $('#node-input-companyId').val(idMatch[1]);
+            } else {
+                this.companyId = raw;
+            }
+            this.companyName = $('#node-input-companyName').val() || '';
+            this.iconFile = $('#node-input-iconFile').val() || '';
+        },
+    });
+</script>
+
+<script type="text/html" data-template-name="multiflexi-company">
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name" placeholder="Spoje.Net" />
+    </div>
+    <div class="form-row">
+        <label for="node-input-companyId"><i class="fa fa-building"></i> Company</label>
+        <input type="text" id="node-input-companyId" placeholder="Type id or name…" />
+        <input type="hidden" id="node-input-companyName" />
+        <input type="hidden" id="node-input-iconFile" />
+        <div class="form-tips" style="margin-left:100px">Autosuggest from your MultiFlexi catalog.
+        The node icon becomes the company logo. Override at runtime with
+        <code>msg.company_id</code>.</div>
+    </div>
+</script>
+
+<script type="text/html" data-help-name="multiflexi-company">
+    <p>Stamps a MultiFlexi company onto the message. Place the generic node,
+    then pick the company in the settings (id or name autosuggest). The node
+    icon is set to the company logo.</p>
+    <h3>Output</h3>
+    <dl class="message-properties">
+        <dt>company <span class="property-type">object</span></dt>
+        <dd><code>{ id, name }</code></dd>
+        <dt>company_id <span class="property-type">number</span></dt>
+        <dd>Same id for convenience.</dd>
+    </dl>
+</script>

@@ -2,14 +2,16 @@ module.exports = function (RED) {
     'use strict';
 
     const { postJob } = require('./lib/postJob');
+    const { resolveServer } = require('./lib/connection');
 
     /**
-     * MultiFlexi RunTemplate (action) node.
+     * MultiFlexi RunTemplate node.
      *
-     * On each input message it schedules a job for the configured RunTemplate
-     * via the MultiFlexi REST API (POST /job/). Environment overrides are taken
-     * from the static node configuration merged with msg.payload.env (the
-     * latter wins), so upstream event data can flow into the job.
+     * Default mode is designOnly: the node is a graph identity for Deploy sync
+     * to MultiFlexi. Eventor schedules the real job — this node only passes
+     * messages through so NR debug sidebar still works.
+     *
+     * Set designOnly=false for ad-hoc Inject → schedule (manual / escape hatch).
      */
     function MultiFlexiRunTemplateNode(config) {
         RED.nodes.createNode(this, config);
@@ -18,8 +20,11 @@ module.exports = function (RED) {
         node.runtemplateId = config.runtemplateId;
         node.executor = config.executor || '';
         node.scheduled = config.scheduled || 'now';
+        node.recordLauncher = config.recordLauncher === true || config.recordLauncher === 'true';
+        node.launcherUserId = config.launcherUserId || '';
+        // Default true: chains are executed by MultiFlexi eventor after Deploy sync.
+        node.designOnly = config.designOnly !== false && config.designOnly !== 'false';
 
-        // Static env overrides: array of { key, value }
         let staticEnv = {};
         try {
             (JSON.parse(config.env || '[]') || []).forEach(function (pair) {
@@ -35,8 +40,22 @@ module.exports = function (RED) {
             send = send || function () { node.send.apply(node, arguments); };
             done = done || function (err) { if (err) { node.error(err, msg); } };
 
-            if (!node.server || !node.server.baseUrl) {
-                done(new Error('No MultiFlexi server configured'));
+            if (node.designOnly) {
+                node.status({
+                    fill: 'grey',
+                    shape: 'ring',
+                    text: 'design → MF RT #' + (node.runtemplateId || '?'),
+                });
+                msg.multiflexi = msg.multiflexi || {};
+                msg.multiflexi.runtemplate_id = parseInt(node.runtemplateId, 10) || null;
+                send(msg);
+                done();
+                return;
+            }
+
+            const server = resolveServer(node.server);
+            if (!server || !server.baseUrl) {
+                done(new Error('No MultiFlexi connection configured (set MULTIFLEXI_URL + MULTIFLEXI_API_TOKEN, or a multiflexi-config node)'));
                 return;
             }
 
@@ -51,6 +70,7 @@ module.exports = function (RED) {
             const body = {
                 runtemplate_id: runtemplateId,
                 scheduled: msg.scheduled || node.scheduled || 'now',
+                schedule_type: msg.schedule_type || 'adhoc-api',
             };
             if (node.executor) {
                 body.executor = node.executor;
@@ -59,12 +79,20 @@ module.exports = function (RED) {
                 body.env = env;
             }
 
+            const launchedBy = msg.launched_by
+                || (msg.multiflexi && msg.multiflexi.launched_by)
+                || (node.recordLauncher && node.launcherUserId ? node.launcherUserId : null);
+            if (launchedBy) {
+                body.launched_by = launchedBy;
+                body.schedule_type = msg.schedule_type || 'event';
+            }
+
             node.status({ fill: 'blue', shape: 'dot', text: 'scheduling #' + runtemplateId });
 
-            postJob(node.server, body)
+            postJob(server, body)
                 .then((result) => {
                     msg.payload = result;
-                    node.status({ fill: 'green', shape: 'dot', text: 'job ' + (result.job_id || 'scheduled') });
+                    node.status({ fill: 'green', shape: 'dot', text: 'job ' + (result.job_id || result.id || 'scheduled') });
                     send(msg);
                     done();
                 })

@@ -52,18 +52,17 @@
 </script>
 
 <script type="text/html" data-help-name="multiflexi-config">
-    <p>Connection to a MultiFlexi REST API instance.</p>
+    <p><b>Advanced / standalone only.</b> On a MultiFlexi-hosted Node-RED the
+    connection is implicit (<code>MULTIFLEXI_URL</code> +
+    <code>MULTIFLEXI_API_TOKEN</code>) and run-template nodes do not need this
+    config node.</p>
+    <p>Use this node only when a single Node-RED talks to a <em>remote</em>
+    MultiFlexi instance (or several).</p>
     <p>The <b>API Base URL</b> must include the version path, for example
     <code>http://multiflexi.example.com/multiflexi/api/VitexSoftware/MultiFlexi/1.0.0</code>.</p>
     <p><b>API Token</b> (recommended): a bearer token minted with
-    <code>multiflexi-cli token:generate --login svc-nodered</code>, scoped to a dedicated
-    low-privilege service account. When set, it is sent as
+    <code>multiflexi-cli token:generate --login svc-nodered</code>. When set, it is sent as
     <code>Authorization: Bearer &lt;token&gt;</code> and username/password are ignored.</p>
-    <p><b>Username/Password</b> (legacy): HTTP Basic auth with a real MultiFlexi user
-    account. Only used when no API Token is configured. Prefer the token above so
-    Node-RED never has to hold a user's password.</p>
-    <p>Always use an <code>https://</code> Base URL in any environment other than
-    localhost - credentials/tokens are sent on every request.</p>
-    <p>When the <code>MULTIFLEXI_URL</code> environment variable is set on the Node-RED server,
-    the URL is pre-populated automatically when you open a new config node.</p>
+    <p><b>Username/Password</b> (legacy): HTTP Basic auth. Only used when no API Token is set.</p>
+    <p>Always use an <code>https://</code> Base URL outside localhost.</p>
 </script>

@@ -1,3 +1,27 @@
+node-red-contrib-multiflexi (0.5.0) trixie; urgency=medium
+
+  * Session-bound MultiFlexi: host installs use MULTIFLEXI_URL +
+    MULTIFLEXI_API_TOKEN so run-template/map nodes no longer require a
+    multiflexi-config node.
+  * multiflexi-auth keeps the MultiFlexi API token and user id; editor
+    palette loads RBAC-scoped GET /nodered/catalog.json.
+  * Optional "Record me as launcher" sets job.launched_by for ad-hoc runs
+    (schedule_type event); automated flows keep the service account.
+  * Run-template editor: AJAX autosuggest for RunTemplate id/name from the
+    catalog; Executor field is a select of executors installed on MultiFlexi
+    (GET /nodered/executors.json).
+  * Revert per-entity palette nodes: only generic nodes in the palette;
+    pick identity in each node's settings. New multiflexi-company,
+    multiflexi-application and multiflexi-credential stamp nodes.
+  * Identity icons: company logo, application image, credential-type logo;
+    RunTemplate uses a diagonal company+app composite (ImageMagick).
+    Editor resolves icons via GET /multiflexi/icon/:kind from public
+    MultiFlexi web endpoints (companylogo.php, appimage.php,
+    credentialimage.php). MULTIFLEXI_APP_HOST forces the Host header for
+    loopback fetches on multi-vhost Apache.
+
+ -- Vítězslav Dvořák <info@vitexsoftware.cz>  Sun, 20 Sep 2026 00:40:00 +0200
+
 node-red-contrib-multiflexi (0.4.0) trixie; urgency=medium
 
   * Security: multiflexi-event and multiflexi-catalog now refuse to register
