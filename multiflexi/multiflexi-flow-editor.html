@@ -21,10 +21,10 @@
                     url: 'multiflexi/flow/run', method: 'POST', contentType: 'application/json',
                     data: JSON.stringify({ nodered_tab_id: ws }),
                 }).done(function (res) {
-                    RED.notify('MultiFlexi flow run #' + (res && (res.flow_run_id || (res.data && res.data.flow_run_id)) || '?') + ' started', 'success');
+                    RED.notify('MultiFlexi flow run #' + $('<div>').text(String(res && (res.flow_run_id || (res.data && res.data.flow_run_id)) || '?')).html() + ' started', 'success');
                 }).fail(function (xhr) {
                     var msg = (xhr.responseJSON && xhr.responseJSON.error) || xhr.statusText;
-                    RED.notify('MultiFlexi: cannot run flow: ' + msg, 'error');
+                    RED.notify('MultiFlexi: cannot run flow: ' + $('<div>').text(String(msg)).html(), 'error');
                 });
             });
             // Bind a key to the action "multiflexi:run-flow" (Settings → Keyboard) or use the command palette.

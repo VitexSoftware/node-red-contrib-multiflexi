@@ -7,6 +7,8 @@
  * Sync runs after flows start (Deploy) and via admin POST /multiflexi/flow/sync.
  */
 
+var fs = require('fs');
+var path = require('path');
 var http = require('http');
 var https = require('https');
 var { URL } = require('url');
@@ -226,15 +228,37 @@ function validatePack(pack) {
 }
 
 /**
+ * Tab ids this Node-RED instance has synced. Only these may be disabled later, so
+ * several Node-RED instances (or migrated flows) sharing one MultiFlexi stay independent.
+ */
+function ownedTabsFile(RED) {
+    return path.join((RED.settings && RED.settings.userDir) || '.', 'multiflexi-synced-tabs.json');
+}
+
+function readOwnedTabs(RED) {
+    try {
+        var list = JSON.parse(fs.readFileSync(ownedTabsFile(RED), 'utf8'));
+        return Array.isArray(list) ? list : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+function writeOwnedTabs(RED, list) {
+    try { fs.writeFileSync(ownedTabsFile(RED), JSON.stringify(list), 'utf8'); } catch (e) { /* read-only userDir: disabling is then skipped */ }
+}
+
+/**
  * Disable MultiFlexi flows whose Node-RED tab was deleted or no longer holds MultiFlexi nodes.
  */
-function disableStale(server, activeTabs, log) {
+function disableStale(server, activeTabs, ownedTabs, log) {
     return apiRequest(server, 'GET', '/flows.json?limit=1000', null).then(function (list) {
         var rows = Array.isArray(list) ? list : (list && list.data) || [];
         var chain = Promise.resolve();
         var disabled = [];
         rows.forEach(function (row) {
             if (!row.nodered_tab_id || !row.enabled || activeTabs[row.nodered_tab_id]) { return; }
+            if (ownedTabs.indexOf(row.nodered_tab_id) === -1) { return; }
             if (String(row.nodered_tab_id).indexOf('migrated-event-rule-') === 0) { return; }
             chain = chain.then(function () {
                 return apiRequest(server, 'POST', '/flow/' + row.id + '/disable.json', null).then(function () {
@@ -283,11 +307,14 @@ function syncAll(RED, log) {
     });
 
     return chain.then(function () {
-        return disableStale(server, activeTabs, log).catch(function (err) {
+        return disableStale(server, activeTabs, readOwnedTabs(RED), log).catch(function (err) {
             errors.push('Disabling removed flows: ' + err.message);
             return [];
         });
     }).then(function (disabled) {
+        var owned = readOwnedTabs(RED).filter(function (t) { return !!activeTabs[t] || disabled.indexOf(t) === -1; });
+        results.forEach(function (r) { if (owned.indexOf(r.nodered_tab_id) === -1) { owned.push(r.nodered_tab_id); } });
+        writeOwnedTabs(RED, owned.filter(function (t) { return disabled.indexOf(t) === -1 || activeTabs[t]; }));
         lastSync = {
             at: new Date().toISOString(),
             ok: errors.length === 0,
