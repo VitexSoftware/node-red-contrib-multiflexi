@@ -501,6 +501,34 @@ function register(RED) {
     );
 
     RED.httpAdmin.get(
+        '/multiflexi/flow/list',
+        RED.auth.needsPermission('multiflexi.read'),
+        function (req, res) {
+            var server = resolveServer(null);
+            if (!server || !server.baseUrl) { return res.status(400).json({ error: 'No MultiFlexi connection configured' }); }
+            apiRequest(server, 'GET', '/flows.json?limit=1000', null).then(function (list) {
+                var rows = Array.isArray(list) ? list : (list && list.data) || [];
+                res.json(rows.map(function (r) {
+                    return { id: r.id, name: r.name, nodered_tab_id: r.nodered_tab_id, enabled: r.enabled };
+                }));
+            }).catch(function (err) { res.status(502).json({ error: err.message }); });
+        }
+    );
+
+    RED.httpAdmin.get(
+        '/multiflexi/flow/:id/nodered',
+        RED.auth.needsPermission('multiflexi.read'),
+        function (req, res) {
+            var server = resolveServer(null);
+            if (!server || !server.baseUrl) { return res.status(400).json({ error: 'No MultiFlexi connection configured' }); }
+            if (!/^[0-9]+$/.test(req.params.id)) { return res.status(400).json({ error: 'Invalid flow id' }); }
+            apiRequest(server, 'GET', '/flow/' + req.params.id + '/nodered.json', null)
+                .then(function (data) { res.json(Array.isArray(data) ? data : (data && data.data) || []); })
+                .catch(function (err) { res.status(502).json({ error: err.message }); });
+        }
+    );
+
+    RED.httpAdmin.get(
         '/multiflexi/flow/executable',
         RED.auth.needsPermission('multiflexi.read'),
         function (req, res) {

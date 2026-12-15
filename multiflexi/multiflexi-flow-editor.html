@@ -27,6 +27,36 @@
                     RED.notify('MultiFlexi: cannot run flow: ' + $('<div>').text(String(msg)).html(), 'error');
                 });
             });
+            // Import a flow stored in MultiFlexi (e.g. a migrated event rule) as a new tab.
+            RED.actions.add('multiflexi:import-flow', function () {
+                $.getJSON('multiflexi/flow/list').done(function (rows) {
+                    if (!rows.length) { RED.notify('MultiFlexi: no flows stored on the server', 'warning'); return; }
+                    var $sel = $('<select style="width:100%"></select>');
+                    rows.forEach(function (r) {
+                        $sel.append($('<option></option>').val(r.id).text('#' + r.id + ' ' + (r.name || '') + (r.enabled ? '' : ' (disabled)')));
+                    });
+                    var $dlg = $('<div></div>').append($('<p></p>').text('Choose a MultiFlexi flow to open in the editor:')).append($sel);
+                    $dlg.dialog({
+                        modal: true, title: 'Import flow from MultiFlexi', width: 460,
+                        close: function () { $dlg.remove(); },
+                        buttons: [
+                            { text: 'Cancel', click: function () { $(this).dialog('close'); } },
+                            { text: 'Import', class: 'primary', click: function () {
+                                var id = $sel.val();
+                                $(this).dialog('close');
+                                $.getJSON('multiflexi/flow/' + encodeURIComponent(id) + '/nodered').done(function (nodes) {
+                                    RED.view.importNodes(nodes, { generateIds: false, addFlow: false });
+                                    RED.notify('MultiFlexi flow imported. Review it and Deploy.', 'success');
+                                }).fail(function (xhr) {
+                                    RED.notify('MultiFlexi: import failed: ' + $('<div>').text(String((xhr.responseJSON && xhr.responseJSON.error) || xhr.statusText)).html(), 'error');
+                                });
+                            } },
+                        ],
+                    });
+                }).fail(function (xhr) {
+                    RED.notify('MultiFlexi: cannot list flows: ' + $('<div>').text(String((xhr.responseJSON && xhr.responseJSON.error) || xhr.statusText)).html(), 'error');
+                });
+            });
             // Bind a key to the action "multiflexi:run-flow" (Settings → Keyboard) or use the command palette.
         },
     });
