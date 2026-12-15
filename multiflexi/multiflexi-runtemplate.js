@@ -48,7 +48,7 @@ module.exports = function (RED) {
                 });
                 msg.multiflexi = msg.multiflexi || {};
                 msg.multiflexi.runtemplate_id = parseInt(node.runtemplateId, 10) || null;
-                send(msg);
+                send([msg, null]);
                 done();
                 return;
             }
@@ -93,7 +93,7 @@ module.exports = function (RED) {
                 .then((result) => {
                     msg.payload = result;
                     node.status({ fill: 'green', shape: 'dot', text: 'job ' + (result.job_id || result.id || 'scheduled') });
-                    send(msg);
+                    send([msg, null]);
                     done();
                 })
                 .catch((err) => {

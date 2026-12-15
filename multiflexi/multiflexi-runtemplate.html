@@ -13,9 +13,11 @@
             launcherUserId: { value: '' },
             iconFile: { value: '' },
             designOnly: { value: true },
+            trigger: { value: false },
         },
         inputs: 1,
-        outputs: 1,
+        outputs: 2,
+        outputLabels: ['job OK (exit code 0)', 'job failed (exit code ≠ 0)'],
         icon: function () {
             return this.iconFile || 'multiflexi.svg';
         },
@@ -54,6 +56,7 @@
 
             $('#node-input-recordLauncher').prop('checked', !!node.recordLauncher);
             $('#node-input-designOnly').prop('checked', node.designOnly !== false);
+            $('#node-input-trigger').prop('checked', node.trigger === true);
             $.getJSON('multiflexi/session', function (sess) {
                 if (sess && sess.userId) {
                     node.launcherUserId = sess.userId;
@@ -228,6 +231,7 @@
         oneditsave: function () {
             this.recordLauncher = $('#node-input-recordLauncher').is(':checked');
             this.designOnly = $('#node-input-designOnly').is(':checked');
+            this.trigger = $('#node-input-trigger').is(':checked');
             this.launcherUserId = $('#node-input-launcherUserId').val() || this.launcherUserId || '';
 
             // Accept "67 — Name", bare "67", or a typed name resolved later as id.
@@ -273,6 +277,11 @@
         <div class="form-tips" style="margin-left:100px">Autosuggest from your MultiFlexi catalog — match by
         numeric id or name. You can still override at runtime with
         <code>msg.runtemplate_id</code>.</div>
+    </div>
+    <div class="form-row">
+        <label for="node-input-trigger"><i class="fa fa-bolt"></i> Trigger</label>
+        <input type="checkbox" id="node-input-trigger" style="width:auto;display:inline-block" />
+        <span style="margin-left:8px">Start this flow whenever a job of this RunTemplate finishes (the node does not schedule it)</span>
     </div>
     <div class="form-row">
         <label for="node-input-designOnly"><i class="fa fa-pencil"></i> Design</label>
