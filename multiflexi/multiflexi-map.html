@@ -7,9 +7,6 @@
             server:               { value: '', type: 'multiflexi-config', required: false },
             sourceRuntemplateId:  { value: '' },
             targetRuntemplateId:  { value: '' },
-            sourceAppId:          { value: '' },
-            targetAppId:          { value: '' },
-            ruleId:               { value: '' },
             envMapping:           { value: '{}' },
             localMode:            { value: false },
         },
@@ -57,6 +54,8 @@
                 if (!serverId) { return; }
                 $.getJSON('multiflexi/map/runtemplates?server=' + encodeURIComponent(serverId), function (data) {
                     var list = Array.isArray(data) ? data : (data.runtemplates || []);
+                    node.sourceRuntemplateId = node.sourceRuntemplateId || wiredRuntemplate('in');
+                    node.targetRuntemplateId = node.targetRuntemplateId || wiredRuntemplate('out');
                     fillSelect($('#node-input-sourceRuntemplateId'), list, node.sourceRuntemplateId);
                     fillSelect($('#node-input-targetRuntemplateId'), list, node.targetRuntemplateId);
 
@@ -76,14 +75,25 @@
             // Find app_id for a runtemplate id from the cached list
             // ----------------------------------------------------------------
 
-            function appIdFor(rtId) {
+            function rtFor(rtId) {
                 var list = node._runtemplateList || [];
                 for (var i = 0; i < list.length; i++) {
-                    if (String(list[i].id) === String(rtId)) {
-                        return list[i].app_id || list[i].application_id || '';
-                    }
+                    if (String(list[i].id) === String(rtId)) { return list[i]; }
                 }
-                return '';
+                return null;
+            }
+
+            // Default source / target from the wires: upstream and downstream RunTemplate nodes.
+            function wiredRuntemplate(direction) {
+                var found = '';
+                RED.nodes.eachLink(function (l) {
+                    var from = l.source, to = l.target;
+                    var peer = direction === 'in' ? (to.id === node.id ? from : null) : (from.id === node.id ? to : null);
+                    if (!found && peer && peer.type === 'multiflexi-runtemplate' && peer.runtemplateId) {
+                        found = String(peer.runtemplateId);
+                    }
+                });
+                return found;
             }
 
             // ----------------------------------------------------------------
@@ -91,60 +101,40 @@
             // ----------------------------------------------------------------
 
             function refreshMappingTable() {
-                var serverId = getServerId();
                 var srcRtId  = $('#node-input-sourceRuntemplateId').val();
                 var tgtRtId  = $('#node-input-targetRuntemplateId').val();
-                if (!serverId || !srcRtId || !tgtRtId) { return; }
+                if (!srcRtId || !tgtRtId) { return; }
 
-                var srcAppId = $('#node-input-sourceAppId').val() || appIdFor(srcRtId);
-                var tgtAppId = $('#node-input-targetAppId').val() || appIdFor(tgtRtId);
+                var srcRt = rtFor(srcRtId) || {};
+                var tgtRt = rtFor(tgtRtId) || {};
+                var produces = srcRt.produces || [];
+                var consumes = tgtRt.consumes || [];
+                var environment = tgtRt.environment || [];
 
-                if (!srcAppId || !tgtAppId) {
-                    $('#mf-map-table-wrap').html('<p style="color:#888">No app linked to the selected run-template(s). Mapping unavailable.</p>');
-                    return;
-                }
-
-                var qs = '?server=' + encodeURIComponent(serverId);
-
-                $.when(
-                    $.getJSON('multiflexi/map/app/' + encodeURIComponent(srcAppId) + '/produces' + qs),
-                    $.getJSON('multiflexi/map/app/' + encodeURIComponent(tgtAppId) + '/consumes' + qs)
-                ).done(function (prodRes, consRes) {
-                    var produces   = prodRes[0] || {};
-                    var consData   = consRes[0] || {};
-                    var consumes   = consData.consumes   || {};
-                    var environment = consData.environment || {};
-
-                    // Build left-column options: each produces entry may have a
-                    // "whole file" option plus its declared fields.
+                (function () {
+                    // Left column: whole file + declared fields of every produced output.
                     var leftOptions = [{ value: '', label: '— none —' }];
-                    Object.keys(produces).forEach(function (pName) {
-                        var p = produces[pName] || {};
-                        // Whole-file option
-                        leftOptions.push({
-                            value: '@file:' + pName,
-                            label: pName + ' (whole file)',
-                        });
-                        // Per-field options
-                        var fields = p.fields || {};
-                        Object.keys(fields).forEach(function (fName) {
-                            leftOptions.push({
-                                value: pName + '.' + fName,
-                                label: pName + '.' + fName,
-                            });
+                    produces.forEach(function (p) {
+                        leftOptions.push({ value: '@file:' + p.name, label: p.name + ' (whole file)' });
+                        Object.keys(p.fields || {}).forEach(function (fName) {
+                            leftOptions.push({ value: p.name + '.' + fName, label: p.name + '.' + fName });
                         });
                     });
+                    // Exit code and free-form payload are always available.
+                    leftOptions.push({ value: 'exitcode', label: 'exitcode (job exit code)' });
+                    leftOptions.push({ value: 'job_id', label: 'job_id' });
 
-                    // Right-column: consumes targets + environment keys
+                    // Right column: consumes targets + environment keys.
                     var rightKeys = {};
-                    Object.keys(consumes).forEach(function (k) {
-                        var c = consumes[k] || {};
-                        rightKeys[c.target || k] = k + (c.target ? ' (→ ' + c.target + ')' : '');
+                    consumes.forEach(function (c) {
+                        rightKeys[c.target || c.name] = c.name + (c.target ? ' (→ ' + c.target + ')' : '');
+                        Object.keys(c.fields || {}).forEach(function (fName) {
+                            var t = (c.fields[fName] || {}).target;
+                            if (t) { rightKeys[t] = c.name + '.' + fName + ' (→ ' + t + ')'; }
+                        });
                     });
-                    Object.keys(environment).forEach(function (k) {
-                        if (!rightKeys[k]) {
-                            rightKeys[k] = k;
-                        }
+                    environment.forEach(function (e) {
+                        if (!rightKeys[e.key]) { rightKeys[e.key] = e.key; }
                     });
 
                     // Current mapping
@@ -194,10 +184,7 @@
 
                     table.append(tbody);
                     wrap.append(table);
-
-                }).fail(function () {
-                    $('#mf-map-table-wrap').html('<p style="color:#c0392b">Failed to load app contract from server.</p>');
-                });
+                })();
             }
 
             // ----------------------------------------------------------------
@@ -238,64 +225,6 @@
             });
 
             $('#node-input-envMapping').val(JSON.stringify(mapping));
-
-            // Store app IDs so the table can be re-populated without hitting
-            // the API for a runtemplate→app lookup on re-open.
-            var list = node._runtemplateList || [];
-            var srcId = $('#node-input-sourceRuntemplateId').val();
-            var tgtId = $('#node-input-targetRuntemplateId').val();
-
-            function findAppId(rtId) {
-                for (var i = 0; i < list.length; i++) {
-                    if (String(list[i].id) === String(rtId)) {
-                        return list[i].app_id || list[i].application_id || '';
-                    }
-                }
-                return '';
-            }
-
-            $('#node-input-sourceAppId').val(findAppId(srcId));
-            $('#node-input-targetAppId').val(findAppId(tgtId));
-
-            // ----------------------------------------------------------------
-            // Persist the event_rule on the MultiFlexi server.
-            // ----------------------------------------------------------------
-            var serverId   = $('#node-input-server').val();
-            var ruleId     = $('#node-input-ruleId').val();
-            var localMode  = $('#node-input-localMode').is(':checked');
-
-            if (!localMode && serverId && srcId && tgtId) {
-                var body = {
-                    server:                 serverId,
-                    // Field names must match the event_rule DB columns
-                    // (runtemplate_source_id, runtemplate_id) — the source
-                    // RunTemplate triggers the rule, the target RunTemplate
-                    // is what event_rule.runtemplate_id already means for
-                    // webhook-triggered rules. env_mapping is a TEXT column
-                    // decoded with json_decode() server-side, so it must be
-                    // sent as a JSON string, not a nested object.
-                    runtemplate_source_id: srcId,
-                    runtemplate_id:         tgtId,
-                    env_mapping:            JSON.stringify(mapping),
-                };
-
-                var url    = ruleId ? ('multiflexi/map/rule/' + encodeURIComponent(ruleId)) : 'multiflexi/map/rule';
-                var method = ruleId ? 'PUT' : 'POST';
-
-                $.ajax({
-                    url: url,
-                    method: method,
-                    contentType: 'application/json',
-                    data: JSON.stringify(body),
-                    success: function (resp) {
-                        if (resp && resp.id) {
-                            $('#node-input-ruleId').val(resp.id);
-                        }
-                    },
-                }).fail(function (xhr) {
-                    console.warn('multiflexi-map: failed to save rule to server:', xhr.responseText);
-                });
-            }
         },
     });
 </script>
@@ -332,36 +261,32 @@
     <div class="form-row">
         <label for="node-input-localMode"><i class="fa fa-laptop"></i> Local transform</label>
         <input type="checkbox" id="node-input-localMode" style="width:auto;margin-left:0" />
-        <span style="margin-left:6px;color:#888;font-size:0.9em">Apply mapping locally in Node-RED (no server rule saved)</span>
+        <span style="margin-left:6px;color:#888;font-size:0.9em">Apply mapping locally in Node-RED (debugging only)</span>
     </div>
     <div id="mf-map-local-hint" class="form-tips" style="display:none">
         In local mode the node resolves each selector against <code>msg.payload</code> and writes the results to <code>msg.payload.env</code> for a downstream <b>multiflexi-runtemplate</b> node. The <code>@file:</code> selectors are passed through as-is.
     </div>
     <div id="mf-map-server-hint" class="form-tips">
-        In server mode the node saves an <code>event_rule</code> to the MultiFlexi server on deploy and is passive at runtime — chaining is handled server-side by <code>eventrules.php</code>.
+        The mapping is stored with the flow on Deploy and applied by <code>multiflexi-eventor</code>; the node is passive in Node-RED.
     </div>
 
     <!-- hidden fields persisted in the node config -->
     <input type="hidden" id="node-input-envMapping" />
-    <input type="hidden" id="node-input-ruleId" />
-    <input type="hidden" id="node-input-sourceAppId" />
-    <input type="hidden" id="node-input-targetAppId" />
 </script>
 
 <script type="text/html" data-help-name="multiflexi-map">
     <p>Defines an A→B job-chaining binding: the output produced by RunTemplate A
     is mapped to environment inputs of RunTemplate B.</p>
 
-    <h3>Server mode (default)</h3>
-    <p>On deploy the node saves an <code>event_rule</code> row to MultiFlexi
-    (via <code>POST /eventrule/</code> or <code>PUT /eventrule/{id}.json</code>).
-    Chaining is then performed automatically by the server-side
-    <code>eventrules.php</code> processor.  The node itself is a passive
-    pass-through at runtime.</p>
+    <h3>Design mode (default)</h3>
+    <p>The mapping is saved with the flow on Deploy. When the flow runs,
+    <code>multiflexi-eventor</code> resolves each selector against the output of
+    RunTemplate A and passes the result to RunTemplate B as environment values.
+    Source and target default to the RunTemplate nodes wired before and after this node.
+    The node itself is a pass-through in Node-RED.</p>
 
     <h3>Local transform mode</h3>
-    <p>When <b>Local transform</b> is checked, no server rule is created.
-    Instead, the node resolves the field mapping against <code>msg.payload</code>
+    <p>When <b>Local transform</b> is checked, the node resolves the field mapping against <code>msg.payload</code>
     and writes the results to <code>msg.payload.env</code>, ready for a
     downstream <b>multiflexi-runtemplate</b> node.</p>
 

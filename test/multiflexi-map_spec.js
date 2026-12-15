@@ -38,9 +38,9 @@ describe('multiflexi-map node', function () {
     });
 
     // 2b. Server mode: node status shows "server-side rule" text
-    it('shows server-side rule status in server mode', function (done) {
+    it('shows eventor status in design mode', function (done) {
         var flow = [
-            { id: 'n1', type: 'multiflexi-map', name: 'map', localMode: false, ruleId: '42', wires: [['n2']] },
+            { id: 'n1', type: 'multiflexi-map', name: 'map', localMode: false, wires: [['n2']] },
             { id: 'n2', type: 'helper' },
         ];
         helper.load(mapNode, flow, function () {
@@ -50,7 +50,7 @@ describe('multiflexi-map node', function () {
                 var status = n1.status.args;
                 status.length.should.be.above(0);
                 var lastStatus = status[status.length - 1][0];
-                lastStatus.text.should.containEql('server-side rule');
+                lastStatus.text.should.containEql('eventor');
                 done();
             });
             n1.receive({ payload: { foo: 'bar' } });

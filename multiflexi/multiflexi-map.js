@@ -99,7 +99,6 @@ module.exports = function (RED) {
         node.server = RED.nodes.getNode(config.server);
         node.sourceRuntemplateId = config.sourceRuntemplateId || '';
         node.targetRuntemplateId = config.targetRuntemplateId || '';
-        node.ruleId = config.ruleId || '';
         node.localMode = config.localMode === true || config.localMode === 'true';
 
         // env_mapping is stored as a JSON string in the node config.
@@ -141,12 +140,12 @@ module.exports = function (RED) {
                 msg.payload.env = env;
                 node.status({ fill: 'green', shape: 'dot', text: 'mapped (local)' });
             } else {
-                // Server-backed mode: chaining is handled by eventrules.php.
-                // This node is a visual marker only; pass messages through unchanged.
+                // Design mode: the mapping is stored with the flow on Deploy and
+                // applied by multiflexi-eventor. Pass messages through unchanged.
                 node.status({
                     fill: 'grey',
                     shape: 'ring',
-                    text: 'flow map (eventor)',
+                    text: 'mapping (eventor)',
                 });
             }
 
@@ -172,7 +171,8 @@ module.exports = function (RED) {
 
     /**
      * GET /multiflexi/map/runtemplates
-     * Proxy to MultiFlexi API and return a flat list of run-templates.
+     * RunTemplates visible to the user from the MultiFlexi catalog, each with the
+     * data contract of its application (produces, consumes, environment, exitcodes).
      * Optional ?server=<configNodeId>; otherwise uses the host singleton.
      */
     RED.httpAdmin.get(
@@ -183,107 +183,8 @@ module.exports = function (RED) {
             if (!server || !server.baseUrl) {
                 return res.status(400).json({ error: 'No MultiFlexi connection configured' });
             }
-            apiRequest(server, 'GET', '/runtemplate/', null)
-                .then(function (data) { res.json(data); })
-                .catch(function (err) { res.status(502).json({ error: err.message }); });
-        }
-    );
-
-    /**
-     * GET /multiflexi/map/app/:appId/produces
-     * Return the produces object for an application.
-     */
-    RED.httpAdmin.get(
-        '/multiflexi/map/app/:appId/produces',
-        RED.auth.needsPermission('multiflexi.read'),
-        function (req, res) {
-            var server = resolveMapServer(req);
-            if (!server || !server.baseUrl) {
-                return res.status(400).json({ error: 'No MultiFlexi connection configured' });
-            }
-            apiRequest(server, 'GET', '/app/' + encodeURIComponent(req.params.appId) + '.json', null)
-                .then(function (data) {
-                    res.json(data && data.produces ? data.produces : {});
-                })
-                .catch(function (err) { res.status(502).json({ error: err.message }); });
-        }
-    );
-
-    /**
-     * GET /multiflexi/map/app/:appId/consumes
-     * Return the consumes + environment keys for an application.
-     */
-    RED.httpAdmin.get(
-        '/multiflexi/map/app/:appId/consumes',
-        RED.auth.needsPermission('multiflexi.read'),
-        function (req, res) {
-            var server = resolveMapServer(req);
-            if (!server || !server.baseUrl) {
-                return res.status(400).json({ error: 'No MultiFlexi connection configured' });
-            }
-            apiRequest(server, 'GET', '/app/' + encodeURIComponent(req.params.appId) + '.json', null)
-                .then(function (data) {
-                    res.json({
-                        consumes: (data && data.consumes) ? data.consumes : {},
-                        environment: (data && data.environment) ? data.environment : {},
-                    });
-                })
-                .catch(function (err) { res.status(502).json({ error: err.message }); });
-        }
-    );
-
-    /**
-     * POST /multiflexi/map/rule
-     * Create a new event_rule on the MultiFlexi server.
-     * Body may include: server, runtemplate_source_id, runtemplate_id, env_mapping
-     *
-     * Field names must match the event_rule table columns exactly —
-     * EventruleApi::setEventRuleById() writes whatever keys are in the
-     * request body verbatim via setDataValue(). env_mapping is a TEXT
-     * column (json_decode()'d on read), so it must travel as a JSON string.
-     */
-    RED.httpAdmin.post(
-        '/multiflexi/map/rule',
-        RED.auth.needsPermission('multiflexi.write'),
-        function (req, res) {
-            var body = req.body || {};
-            var serverNode = body.server ? RED.nodes.getNode(body.server) : null;
-            var server = resolveServer(serverNode);
-            if (!server || !server.baseUrl) {
-                return res.status(400).json({ error: 'No MultiFlexi connection configured' });
-            }
-            var ruleBody = {
-                runtemplate_source_id: body.runtemplate_source_id,
-                runtemplate_id: body.runtemplate_id,
-                env_mapping: typeof body.env_mapping === 'string' ? body.env_mapping : JSON.stringify(body.env_mapping || {}),
-            };
-            apiRequest(server, 'POST', '/eventrule/', ruleBody)
-                .then(function (data) { res.json(data); })
-                .catch(function (err) { res.status(502).json({ error: err.message }); });
-        }
-    );
-
-    /**
-     * PUT /multiflexi/map/rule/:id
-     * Update an existing event_rule on the MultiFlexi server.
-     */
-    RED.httpAdmin.put(
-        '/multiflexi/map/rule/:id',
-        RED.auth.needsPermission('multiflexi.write'),
-        function (req, res) {
-            var body = req.body || {};
-            var serverNode = body.server ? RED.nodes.getNode(body.server) : null;
-            var server = resolveServer(serverNode);
-            if (!server || !server.baseUrl) {
-                return res.status(400).json({ error: 'No MultiFlexi connection configured' });
-            }
-            var ruleBody = {
-                runtemplate_source_id: body.runtemplate_source_id,
-                runtemplate_id: body.runtemplate_id,
-                env_mapping: typeof body.env_mapping === 'string' ? body.env_mapping : JSON.stringify(body.env_mapping || {}),
-            };
-            apiRequest(server, 'PUT', '/eventrule/' + encodeURIComponent(req.params.id) + '.json', ruleBody)
-                .then(function (data) { res.json(data); })
+            apiRequest(server, 'GET', '/nodered/catalog.json', null)
+                .then(function (data) { res.json((data && data.runtemplates) || []); })
                 .catch(function (err) { res.status(502).json({ error: err.message }); });
         }
     );
