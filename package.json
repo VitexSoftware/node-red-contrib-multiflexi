@@ -33,6 +33,9 @@
       "multiflexi-artifact": "multiflexi/multiflexi-artifact.js",
       "multiflexi-catalog": "multiflexi/multiflexi-catalog.js",
       "multiflexi-map": "multiflexi/multiflexi-map.js"
+    },
+    "plugins": {
+      "multiflexi-flow-editor": "multiflexi/multiflexi-flow-editor.js"
     }
   },
   "dependencies": {

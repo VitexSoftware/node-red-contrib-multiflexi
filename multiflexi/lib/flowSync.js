@@ -174,6 +174,81 @@ function buildDeployPayloads(RED) {
     }).filter(Boolean);
 }
 
+/**
+ * Static checks on one Deploy payload. Returns human readable warnings.
+ *
+ * @param {object} pack payload from buildDeployPayloads
+ * @returns {string[]}
+ */
+function validatePack(pack) {
+    var warnings = [];
+    var ids = {};
+    var hasTrigger = false;
+
+    pack.nodes.forEach(function (n) {
+        ids[n.id] = n;
+        var label = n.name || n.type + ' ' + n.id;
+        if (n.type === 'multiflexi-runtemplate') {
+            var rt = parseInt(n.config.runtemplateId || n.config.runtemplate_id || 0, 10);
+            if (!(rt > 0)) { warnings.push('"' + label + '": no RunTemplate selected'); }
+            if (n.config.trigger) { hasTrigger = true; }
+        }
+        if (n.type === 'multiflexi-event') { hasTrigger = true; }
+    });
+
+    if (!hasTrigger) {
+        warnings.push('Flow "' + pack.name + '" has no trigger (event node or RunTemplate with Trigger enabled); it can only be started manually');
+    }
+
+    pack.wires.forEach(function (w) {
+        if (!ids[w.to]) {
+            warnings.push('Wire from "' + (ids[w.from] ? (ids[w.from].name || ids[w.from].type) : w.from) + '" leads to a node that is not executed by MultiFlexi');
+        }
+    });
+
+    // Cycle detection (DFS, colours 1 = visiting, 2 = done).
+    var adj = {};
+    pack.wires.forEach(function (w) { (adj[w.from] = adj[w.from] || []).push(w.to); });
+    var colour = {};
+    var cyclic = false;
+    function visit(id) {
+        if (cyclic || !ids[id]) { return; }
+        if (colour[id] === 1) { cyclic = true; return; }
+        if (colour[id] === 2) { return; }
+        colour[id] = 1;
+        (adj[id] || []).forEach(visit);
+        colour[id] = 2;
+    }
+    Object.keys(ids).forEach(visit);
+    if (cyclic) { warnings.push('Flow "' + pack.name + '" contains a cycle'); }
+
+    return warnings;
+}
+
+/**
+ * Disable MultiFlexi flows whose Node-RED tab was deleted or no longer holds MultiFlexi nodes.
+ */
+function disableStale(server, activeTabs, log) {
+    return apiRequest(server, 'GET', '/flows.json?limit=1000', null).then(function (list) {
+        var rows = Array.isArray(list) ? list : (list && list.data) || [];
+        var chain = Promise.resolve();
+        var disabled = [];
+        rows.forEach(function (row) {
+            if (!row.nodered_tab_id || !row.enabled || activeTabs[row.nodered_tab_id]) { return; }
+            if (String(row.nodered_tab_id).indexOf('migrated-event-rule-') === 0) { return; }
+            chain = chain.then(function () {
+                return apiRequest(server, 'POST', '/flow/' + row.id + '/disable.json', null).then(function () {
+                    if (log) { log.info('[multiflexi] Disabled flow ' + row.id + ' (tab ' + row.nodered_tab_id + ' gone)'); }
+                    disabled.push(row.nodered_tab_id);
+                });
+            });
+        });
+        return chain.then(function () { return disabled; });
+    });
+}
+
+var lastSync = { at: null, ok: null, error: null, warnings: [], flows: [] };
+
 function syncAll(RED, log) {
     var server = resolveServer(null);
     if (!server || !server.baseUrl) {
@@ -184,13 +259,15 @@ function syncAll(RED, log) {
     }
 
     var packs = buildDeployPayloads(RED);
-    if (!packs.length) {
-        return Promise.resolve({ synced: 0, flows: [] });
-    }
-
+    var activeTabs = {};
+    var warnings = [];
+    var errors = [];
     var results = [];
     var chain = Promise.resolve();
+
     packs.forEach(function (body) {
+        activeTabs[body.nodered_tab_id] = true;
+        warnings = warnings.concat(validatePack(body));
         chain = chain.then(function () {
             return apiRequest(server, 'POST', '/flow/', body).then(function (res) {
                 var id = (res && (res.id || (res.data && res.data.id))) || '?';
@@ -198,19 +275,105 @@ function syncAll(RED, log) {
                     log.info('[multiflexi] Synced flow "' + body.name + '" → id ' + id);
                 }
                 results.push({ name: body.name, id: id, nodered_tab_id: body.nodered_tab_id });
+            }, function (err) {
+                // One rejected tab must not block the others.
+                errors.push('Flow "' + body.name + '": ' + err.message);
             });
         });
     });
 
     return chain.then(function () {
-        return { synced: results.length, flows: results };
+        return disableStale(server, activeTabs, log).catch(function (err) {
+            errors.push('Disabling removed flows: ' + err.message);
+            return [];
+        });
+    }).then(function (disabled) {
+        lastSync = {
+            at: new Date().toISOString(),
+            ok: errors.length === 0,
+            error: errors.join('; ') || null,
+            warnings: warnings,
+            flows: results,
+        };
+        return { synced: results.length, flows: results, disabled: disabled, warnings: warnings, errors: errors };
     });
 }
 
 /**
  * @param {object} RED
  */
+function publishSyncState(RED, result) {
+    if (RED.comms && typeof RED.comms.publish === 'function') {
+        RED.comms.publish('multiflexi/flow-sync', {
+            ok: !(result.errors && result.errors.length),
+            errors: result.errors || [],
+            warnings: result.warnings || [],
+            synced: result.synced || 0,
+        }, false);
+    }
+}
+
+var STEP_STATUS = {
+    pending: { fill: 'grey', shape: 'ring' },
+    ready: { fill: 'yellow', shape: 'ring' },
+    waiting_job: { fill: 'blue', shape: 'dot' },
+    waiting_delay: { fill: 'blue', shape: 'ring' },
+    completed: { fill: 'green', shape: 'dot' },
+    failed: { fill: 'red', shape: 'dot' },
+    skipped: { fill: 'grey', shape: 'dot' },
+};
+
+/**
+ * Translate one flow_run_step row into a Node-RED node status.
+ */
+function stepToStatus(step) {
+    var base = STEP_STATUS[step.status] || { fill: 'grey', shape: 'ring' };
+    var text = step.status;
+    if (step.job_id) {
+        text = '#' + step.job_id + (step.exitcode !== null && step.exitcode !== undefined ? ' exit ' + step.exitcode : ' ' + step.status);
+        if (step.exitcode !== null && step.exitcode !== undefined && String(step.exitcode) !== '0') {
+            base = { fill: 'red', shape: 'dot' };
+        }
+    }
+    if (step.error) { text += ': ' + String(step.error).slice(0, 40); }
+    return { fill: base.fill, shape: base.shape, text: text };
+}
+
+/**
+ * Show the newest run of every synced flow on its nodes.
+ */
+function refreshNodeStatus(RED) {
+    var server = resolveServer(null);
+    if (!server || !server.baseUrl) { return Promise.resolve(); }
+    return apiRequest(server, 'GET', '/flows.json?limit=1000', null).then(function (list) {
+        var rows = (Array.isArray(list) ? list : (list && list.data) || []).filter(function (r) { return r.nodered_tab_id; });
+        return Promise.all(rows.map(function (row) {
+            return apiRequest(server, 'GET', '/flow/' + row.id + '/runs.json?limit=1', null).then(function (runs) {
+                var run = (Array.isArray(runs) ? runs : (runs && runs.data) || [])[0];
+                if (!run) { return null; }
+                return apiRequest(server, 'GET', '/flow-run/' + run.id + '.json', null).then(function (full) {
+                    ((full && full.steps) || []).forEach(function (step) {
+                        var node = RED.nodes.getNode(step.nr_node_id);
+                        if (node && typeof node.status === 'function' && node.type !== 'multiflexi-map') {
+                            node.status(stepToStatus(step));
+                        }
+                    });
+                });
+            });
+        }));
+    });
+}
+
 function register(RED) {
+    var polling = false;
+    var timer = setInterval(function () {
+        if (polling) { return; }
+        polling = true;
+        refreshNodeStatus(RED).catch(function () { /* server may be down; keep last status */ }).then(function () { polling = false; });
+    }, 10000);
+    if (timer.unref) { timer.unref(); }
+    RED.events.on('runtime-event', function () { /* keep loaded for 5.x compatibility */ });
+
     var syncing = false;
     var pending = false;
 
@@ -220,8 +383,18 @@ function register(RED) {
             return;
         }
         syncing = true;
-        syncAll(RED, RED.log).catch(function (err) {
+        syncAll(RED, RED.log).then(function (result) {
+            (result.errors || []).forEach(function (e) {
+                RED.log.error('[multiflexi] Flow sync (' + reason + ') failed: ' + e);
+            });
+            (result.warnings || []).forEach(function (w) {
+                RED.log.warn('[multiflexi] ' + w);
+            });
+            publishSyncState(RED, result);
+        }).catch(function (err) {
             RED.log.error('[multiflexi] Flow sync (' + reason + ') failed: ' + err.message);
+            lastSync = { at: new Date().toISOString(), ok: false, error: err.message, warnings: [], flows: [] };
+            publishSyncState(RED, { errors: [err.message], warnings: [] });
         }).then(function () {
             syncing = false;
             if (pending) {
@@ -247,6 +420,60 @@ function register(RED) {
     );
 
     RED.httpAdmin.get(
+        '/multiflexi/flow/status',
+        RED.auth.needsPermission('multiflexi.read'),
+        function (req, res) {
+            var server = resolveServer(null);
+            if (!server || !server.baseUrl) {
+                return res.json({ lastSync: lastSync, flows: [] });
+            }
+            apiRequest(server, 'GET', '/flows.json?limit=1000', null).then(function (list) {
+                var rows = Array.isArray(list) ? list : (list && list.data) || [];
+                var tabs = rows.filter(function (r) { return r.nodered_tab_id; });
+                return Promise.all(tabs.map(function (row) {
+                    return apiRequest(server, 'GET', '/flow/' + row.id + '/runs.json?limit=1', null).then(function (runs) {
+                        var list2 = Array.isArray(runs) ? runs : (runs && runs.data) || [];
+                        return { id: row.id, nodered_tab_id: row.nodered_tab_id, enabled: row.enabled, lastRun: list2[0] || null };
+                    }, function () {
+                        return { id: row.id, nodered_tab_id: row.nodered_tab_id, enabled: row.enabled, lastRun: null };
+                    });
+                }));
+            }).then(function (flows) {
+                res.json({ lastSync: lastSync, flows: flows });
+            }).catch(function (err) { res.status(502).json({ error: err.message, lastSync: lastSync }); });
+        }
+    );
+
+    RED.httpAdmin.get(
+        '/multiflexi/flow/run-status/:runId',
+        RED.auth.needsPermission('multiflexi.read'),
+        function (req, res) {
+            var server = resolveServer(null);
+            if (!server || !server.baseUrl) { return res.status(400).json({ error: 'No MultiFlexi connection configured' }); }
+            apiRequest(server, 'GET', '/flow-run/' + encodeURIComponent(req.params.runId) + '.json', null)
+                .then(function (data) { res.json(data); })
+                .catch(function (err) { res.status(502).json({ error: err.message }); });
+        }
+    );
+
+    RED.httpAdmin.post(
+        '/multiflexi/flow/run',
+        RED.auth.needsPermission('multiflexi.write'),
+        function (req, res) {
+            var server = resolveServer(null);
+            var tab = req.body && req.body.nodered_tab_id;
+            if (!server || !server.baseUrl) { return res.status(400).json({ error: 'No MultiFlexi connection configured' }); }
+            if (!tab) { return res.status(400).json({ error: 'nodered_tab_id required' }); }
+            apiRequest(server, 'GET', '/flows.json?nodered_tab_id=' + encodeURIComponent(tab), null).then(function (list) {
+                var rows = Array.isArray(list) ? list : (list && list.data) || [];
+                if (!rows.length) { throw new Error('Flow not synced yet — Deploy first'); }
+                return apiRequest(server, 'POST', '/flow/' + rows[0].id + '/run.json', { payload: (req.body && req.body.payload) || {} });
+            }).then(function (data) { res.status(202).json(data); })
+              .catch(function (err) { res.status(502).json({ error: err.message }); });
+        }
+    );
+
+    RED.httpAdmin.get(
         '/multiflexi/flow/executable',
         RED.auth.needsPermission('multiflexi.read'),
         function (req, res) {
@@ -262,6 +489,9 @@ function register(RED) {
 module.exports = {
     register: register,
     buildDeployPayloads: buildDeployPayloads,
+    validatePack: validatePack,
+    stepToStatus: stepToStatus,
+    disableStale: disableStale,
     syncAll: syncAll,
     EXECUTABLE: EXECUTABLE,
 };

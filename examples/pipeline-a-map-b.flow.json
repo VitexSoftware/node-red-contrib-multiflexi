@@ -1,0 +1,75 @@
+[
+  {
+    "id": "mf-tab",
+    "type": "tab",
+    "label": "RT A \u2192 map \u2192 RT B / error",
+    "disabled": false,
+    "info": "Pipeline: A finishes (trigger) \u2192 map output \u2192 B on success, C on failure."
+  },
+  {
+    "id": "mf-a",
+    "type": "multiflexi-runtemplate",
+    "z": "mf-tab",
+    "name": "RT A (trigger)",
+    "runtemplateId": "1",
+    "trigger": true,
+    "designOnly": true,
+    "x": 160,
+    "y": 120,
+    "wires": [
+      [
+        "mf-map"
+      ],
+      [
+        "mf-c"
+      ]
+    ]
+  },
+  {
+    "id": "mf-map",
+    "type": "multiflexi-map",
+    "z": "mf-tab",
+    "name": "A \u2192 B",
+    "sourceRuntemplateId": "1",
+    "targetRuntemplateId": "2",
+    "envMapping": "{\"INPUT_FILE\":\"@file:invoices\",\"MIN_AMOUNT\":\"invoices.total\"}",
+    "localMode": false,
+    "x": 360,
+    "y": 100,
+    "wires": [
+      [
+        "mf-b"
+      ]
+    ]
+  },
+  {
+    "id": "mf-b",
+    "type": "multiflexi-runtemplate",
+    "z": "mf-tab",
+    "name": "RT B",
+    "runtemplateId": "2",
+    "trigger": false,
+    "designOnly": true,
+    "x": 560,
+    "y": 100,
+    "wires": [
+      [],
+      []
+    ]
+  },
+  {
+    "id": "mf-c",
+    "type": "multiflexi-runtemplate",
+    "z": "mf-tab",
+    "name": "RT C (on failure)",
+    "runtemplateId": "3",
+    "trigger": false,
+    "designOnly": true,
+    "x": 380,
+    "y": 180,
+    "wires": [
+      [],
+      []
+    ]
+  }
+]
