@@ -4,6 +4,7 @@
 
 String[] distributions = ['debian:trixie',
 // NodeRed 5+ is on       'debian:forky',
+            'ubuntu:resolute',
 ]
 
 String vendor = 'vitexsoftware'
